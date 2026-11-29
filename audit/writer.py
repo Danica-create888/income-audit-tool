@@ -1,0 +1,328 @@
+# -*- coding: utf-8 -*-
+"""底稿导出：按模板前 3 行表头列名动态定位，写入待填区 O..BN。
+
+- 冻结区 A..N 只读、不写回。
+- 多项目「分号＋换行」并列写同一格；多运单/多邮件同格换行。
+- 签收单缺失 → 「是否后附」格填「否」+ 红色填充；运单缺失同理黄色填充。
+- 勾稽结论写入「问题」列。
+- 冻结窗格 AN4；wb.calculation.fullCalcOnLoad = True；公式保留可点开。
+"""
+
+import os
+
+import openpyxl
+from openpyxl.styles import PatternFill
+from openpyxl.utils import get_column_letter, column_index_from_string
+
+from . import config
+
+# 字段定义（band, subheader, field_key），顺序与模板列一致
+FIELD_DEFS = [
+    ("合同", "是否后附该资料", "contract.attached"),
+    ("合同", "合同编号", "contract.no"),
+    ("合同", "合同对手方", "contract.counterparty"),
+    ("补充协议", "是否后附该资料", "amend.attached"),
+    ("补充协议", "订单项目", "amend.project"),
+    ("补充协议", "订单数量", "amend.qty"),
+    ("补充协议", "订单单价", "amend.unitPrice"),
+    ("补充协议", "订单总金额", "amend.total"),
+    ("补充协议", "备注", "amend.note"),
+    ("订单（Purchase Order）", "是否后附该资料", "po.attached"),
+    ("订单（Purchase Order）", "订单项目", "po.project"),
+    ("订单（Purchase Order）", "订单数量", "po.qty"),
+    ("订单（Purchase Order）", "订单单价（不含税）", "po.unitNet"),
+    ("订单（Purchase Order）", "订单单价（含税）", "po.unitGross"),
+    ("订单（Purchase Order）", "订单总金额（不含税）", "po.totalNet"),
+    ("订单（Purchase Order）", "订单总金额（含税）", "po.totalGross"),
+    ("订单（Purchase Order）", "备注", "po.note"),
+    ("装箱单（Packing List）", "是否后附该资料", "pl.attached"),
+    ("装箱单（Packing List）", "装箱单日期与记账日期是否属于同一期间", "pl.periodSame"),
+    ("装箱单（Packing List）", "装箱商品数量", "pl.qty"),
+    ("装箱单（Packing List）", "按装箱单数量计算的收入金额", "pl.revenue"),
+    ("装箱单（Packing List）", "问题", "pl.problem"),
+    ("运单详情", "是否后附该资料", "wl.attached"),
+    ("运单详情", "签收时间与记账日期是否属于同一期间", "wl.periodSame"),
+    ("运单详情", "运单与装箱单收货地址是否一致", "wl.addrSame"),
+    ("运单详情", "运单号与装箱单是否一致", "wl.noSame"),
+    ("运单详情", "问题", "wl.problem"),
+    ("邮件", "是否后附该资料", "mail.attached"),
+    ("邮件", "发送邮件/回复邮件", "mail.kind"),
+    ("邮件", "发送邮件时间", "mail.sendTime"),
+    ("邮件", "收件人", "mail.recipients"),
+    ("邮件", "邮件内容的发货订单/上传IP名称是否与凭证后附订单/合同约定交付IP一致", "mail.ipConsistent"),
+    ("邮件", "回复邮件时间", "mail.replyTime"),
+    ("邮件", "回复邮件发件人", "mail.replySender"),
+    ("邮件", "回复内容是否确认已收到", "mail.confirmed"),
+    ("邮件", "备注", "mail.note"),
+    ("邮件", "是否附物流通知", "mail.logistics"),
+    ("IP使用Royalty 结算单", "是否后附该资料", "royalty.attached"),
+    ("销货单", "是否后附该资料", "salesSlip.attached"),
+    ("销售出库单", "是否后附该资料", "outbound.attached"),
+    ("发票", "是否后附该资料", "invoice.attached"),
+    ("签收单/验收单", "签收单or验收单", "receipt.type"),
+    ("签收单/验收单", "单据是签字/盖章/公章/财务章/合同专用章/部门章/邮件确认", "receipt.stamp"),
+    ("签收单/验收单", "签收单/验收单的时间与记账日期是否属于同一期间", "receipt.periodSame"),
+    ("签收单/验收单", "验收单/验收单的订单号是否与记账凭证一致", "receipt.orderSame"),
+    ("签收单/验收单", "验收单验收IP/项目是否与合同约定一致", "receipt.ipSame"),
+    ("签收单/验收单", "签收单/验收单数量", "receipt.qty"),
+    ("签收单/验收单", "按签收单/验收单计算的收入金额", "receipt.revenue"),
+    ("签收单/验收单", "备注", "receipt.note"),
+    ("备注与调整", "备注", "remark.note"),
+    ("备注与调整", "是否已提资料清单", "remark.checklist"),
+    ("备注与调整", "已提供资料", "remark.provided"),
+]
+
+RED_FILL = PatternFill("solid", fgColor="FFC7CE")      # 红（签收单缺失）
+YELLOW_FILL = PatternFill("solid", fgColor="FFEB9C")    # 黄（运单缺失）
+
+
+def _row2_bands(ws):
+    """解析第 2 行合并单元格，返回 {col_index: band_text}。"""
+    band_by_col = {}
+    for mr in ws.merged_cells.ranges:
+        if mr.min_row == 2 and mr.max_row == 2:
+            v = ws.cell(row=mr.min_row, column=mr.min_col).value
+            band = str(v).strip() if v else ""
+            for c in range(mr.min_col, mr.max_col + 1):
+                band_by_col[c] = band
+    return band_by_col
+
+
+def build_field_map(ws):
+    """读取前 3 行表头，返回 {field_key: column_letter}。"""
+    band_by_col = _row2_bands(ws)
+    start = column_index_from_string("O")
+    cols = []
+    for c in range(start, ws.max_column + 1):
+        letter = get_column_letter(c)
+        row1 = ws.cell(row=1, column=c).value
+        row3 = ws.cell(row=3, column=c).value
+        band = band_by_col.get(c, "")
+        sub = str(row3).strip() if row3 else (str(row1).strip() if row1 else "")
+        cols.append((letter, band, sub))
+
+    field_map = {}
+    used = set()
+    for band, sub, fk in FIELD_DEFS:
+        for letter, cb, cs in cols:
+            if letter in used:
+                continue
+            if cs == sub and (not band or not cb or cb == band):
+                field_map[fk] = letter
+                used.add(letter)
+                break
+    return field_map
+
+
+def _multi(parts, multi):
+    """单项目返回数值，多项目用「分号＋换行」并列写同一格。"""
+    parts = [p for p in parts if p not in (None, "")]
+    if not parts:
+        return None
+    if multi:
+        return ";\n".join(str(p) for p in parts)
+    return parts[0]
+
+
+def _money(v):
+    try:
+        return round(float(v), 2)
+    except (TypeError, ValueError):
+        return None
+
+
+def _yn(v):
+    return {True: "是", False: "否", None: "不适用"}[v]
+
+
+def _case_values(case):
+    """把一个 case 组装成 {field_key: value}。"""
+    presence = case["presence"]
+    calc = case["calc"]
+    packing = case["packing"]
+    entry = case["manual"] or {}
+    tax_rate = calc["tax_rate"]
+    div = 1 + tax_rate
+    eff = calc["eff_projects"]
+
+    multi = len(eff) > 1
+    vals = {}
+
+    # 合同（本期样本均为「订单」形态，无独立委托生产合同）
+    vals["contract.attached"] = "否"
+
+    # 补充协议
+    has_amend = presence["amendment"]
+    vals["amend.attached"] = _yn(has_amend)
+    if has_amend:
+        amend_projects = calc["eff_projects"]  # 生效=补充协议
+        vals["amend.project"] = _multi([p.get("project") for p in amend_projects], multi)
+        vals["amend.qty"] = _multi([p.get("qty") for p in amend_projects], multi)
+        vals["amend.unitPrice"] = _multi(
+            [_money(float(p.get("unitPrice") or 0) / div) for p in amend_projects], multi)
+        vals["amend.total"] = _multi(
+            [_money(int(p.get("qty") or 0) * float(p.get("unitPrice") or 0) / div)
+             for p in amend_projects], multi)
+        # 备注注明原文含税
+        gross_txt = "; ".join("%s" % p.get("unitPrice") for p in amend_projects)
+        vals["amend.note"] = "原文含税单价 %s" % gross_txt
+
+    # 订单
+    order_projects = entry.get("order", {}).get("projects") or []
+    vals["po.attached"] = _yn(presence["po"])
+    vals["po.project"] = _multi([p.get("project") for p in order_projects], multi)
+    vals["po.qty"] = _multi([p.get("qty") for p in order_projects], multi)
+    vals["po.unitGross"] = _multi([p.get("unitPrice") for p in order_projects], multi)
+    vals["po.totalGross"] = _multi(
+        [_money(int(p.get("qty") or 0) * float(p.get("unitPrice") or 0))
+         for p in order_projects], multi)
+    # 多项目：订单不含税单价/总金额直接写折算值（单项目用公式）
+    if multi:
+        vals["po.unitNet"] = _multi(
+            [_money(float(p.get("unitPrice") or 0) / div) for p in order_projects], multi)
+        vals["po.totalNet"] = _multi(
+            [_money(int(p.get("qty") or 0) * float(p.get("unitPrice") or 0) / div)
+             for p in order_projects], multi)
+
+    # 装箱单
+    vals["pl.attached"] = _yn(presence["packing"])
+    if packing:
+        period = (calc["period"] or {}).get("pl")
+        vals["pl.periodSame"] = _yn(period)
+        vals["pl.qty"] = packing.get("totalQty")
+    vals["pl.problem"] = calc["conclusion"] or ""
+
+    # 运单
+    vals["wl.attached"] = _yn(presence["waybill"])
+    if presence["waybill"]:
+        period = (calc["period"] or {}).get("waybill")
+        vals["wl.periodSame"] = _yn(period)
+    else:
+        vals["wl.problem"] = "缺少运单"
+
+    # 邮件（截图，人工补录，导出仅存在性）
+    vals["mail.attached"] = _yn(presence["email"])
+
+    # 其它单据存在性
+    vals["royalty.attached"] = "不适用"
+    vals["salesSlip.attached"] = _yn(presence["salesSlip"])
+    vals["outbound.attached"] = _yn(presence["outbound"])
+    vals["invoice.attached"] = _yn(presence["invoice"])
+
+    # 签收单
+    if presence["receipt"]:
+        vals["receipt.type"] = "签收单"
+        period = (calc["period"] or {}).get("receipt")
+        vals["receipt.periodSame"] = _yn(period)
+        rc = entry.get("receipt") or {}
+        vals["receipt.qty"] = rc.get("qty") or (packing.get("totalQty") if packing else "")
+    else:
+        vals["receipt.type"] = "否"          # 缺失 → 红色填充
+        vals["receipt.note"] = "缺少签收单"
+
+    # 备注与调整（跨期留痕 + 误用旧单价）
+    notes = []
+    if calc["period"]:
+        for label, ok in (("装箱单", calc["period"]["pl"]),
+                          ("运单", calc["period"]["waybill"]),
+                          ("签收单", calc["period"]["receipt"])):
+            if ok is False:
+                notes.append("%s日期与记账期间不一致" % label)
+    if calc.get("old_price_warn"):
+        notes.append(calc["old_price_warn"])
+    vals["remark.note"] = "；".join(notes)
+
+    return vals
+
+
+def export_ledger(template_path, cases, out_path):
+    """导出底稿。返回 (out_path, field_map, warnings)。"""
+    wb = openpyxl.load_workbook(template_path, data_only=False)
+    ws = wb[wb.sheetnames[0]]
+    field_map = build_field_map(ws)
+
+    # 冻结区订单号列（K），用于把 case 定位到正确行
+    order_col = None
+    for c in range(1, 15):
+        if str(ws.cell(row=1, column=c).value or "").strip() == "订单号（摘要中有）":
+            order_col = c
+            break
+    if order_col is None:
+        order_col = 11  # 兜底 K
+
+    # 建立订单号 → 行号
+    row_by_order = {}
+    for r in range(4, ws.max_row + 1):
+        v = ws.cell(row=r, column=order_col).value
+        if v:
+            row_by_order[str(v).strip()] = r
+
+    warnings = []
+    for case in cases:
+        order_no = case["orderNo"]
+        r = row_by_order.get(order_no)
+        if r is None:
+            warnings.append("订单 %s 未在冻结区找到对应行" % order_no)
+            continue
+        vals = _case_values(case)
+        multi = len(case["calc"]["eff_projects"]) > 1
+        tax_rate = case["calc"]["tax_rate"]
+
+        # 写入文本/数值
+        for fk, letter in field_map.items():
+            if fk not in vals:
+                continue
+            cell = ws["%s%d" % (letter, r)]
+            v = vals[fk]
+            if v is not None and v != "":
+                cell.value = v
+
+        # 公式：订单单价（不含税）= 含税 ÷ (1+税率)；仅单项目（多项目为分号换行文本）
+        po_net = field_map.get("po.unitNet")
+        po_gross = field_map.get("po.unitGross")
+        if po_net and po_gross and not multi:
+            ws["%s%d" % (po_net, r)] = "=%s%d/%s" % (po_gross, r, _div(tax_rate))
+        po_total_net = field_map.get("po.totalNet")
+        po_total_gross = field_map.get("po.totalGross")
+        if po_total_net and po_total_gross and not multi:
+            ws["%s%d" % (po_total_net, r)] = "=%s%d/%s" % (po_total_gross, r, _div(tax_rate))
+
+        # 收入金额 = 装箱数量 × 不含税单价（单项目）；多项目写计算值
+        pl_rev = field_map.get("pl.revenue")
+        pl_qty = field_map.get("pl.qty")
+        if pl_rev and pl_qty:
+            if multi:
+                ws["%s%d" % (pl_rev, r)] = case["calc"]["income_total"]
+            elif po_net:
+                ws["%s%d" % (pl_rev, r)] = "=%s%d*%s%d" % (pl_qty, r, po_net, r)
+
+        # 签收单缺失 → 红；运单缺失 → 黄
+        if not case["presence"]["receipt"] and field_map.get("receipt.type"):
+            ws["%s%d" % (field_map["receipt.type"], r)].fill = RED_FILL
+        if not case["presence"]["waybill"] and field_map.get("wl.attached"):
+            ws["%s%d" % (field_map["wl.attached"], r)].fill = YELLOW_FILL
+
+    # 金额列数字格式
+    for fk in ("amend.unitPrice", "amend.total", "po.unitNet", "po.unitGross",
+               "po.totalNet", "po.totalGross", "pl.revenue", "receipt.revenue"):
+        letter = field_map.get(fk)
+        if not letter:
+            continue
+        for r in range(4, ws.max_row + 1):
+            cell = ws["%s%d" % (letter, r)]
+            cell.number_format = "#,##0.00"
+
+    ws.freeze_panes = "AN4"
+    try:
+        wb.calculation.fullCalcOnLoad = True
+    except Exception:
+        pass
+
+    os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
+    wb.save(out_path)
+    return out_path, field_map, warnings
+
+
+def _div(tax_rate):
+    """公式里的除数：0.13 → 1.13。"""
+    return ("%g" % (1 + tax_rate))

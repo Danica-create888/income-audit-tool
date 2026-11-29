@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# 运行产物与导出
+output/
+*.xlsx.tmp
+.DS_Store
+
+# 人工补录临时文件（模拟补录，禁止提交）
+补录*.json
+
+# 旧版/临时实现
+audit-tool/
+vibe-demo/
+audit-reconcile/
+testdata/
+gen/
+
+# 全量测试资料集（200 笔，最终验收阶段再放入）
+测试资料集/
+
+# 会话元数据
+.workbuddy/
+.claude/
+*.log
+
+# 冗余压缩包与办公文档（保留 .md 说明）
+第一条消息资料包/*.zip
+第一条消息资料包/*.docx
