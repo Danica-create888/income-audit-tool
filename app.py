@@ -62,6 +62,13 @@ if st.session_state.cases:
     done = sum(1 for c in st.session_state.cases if c["manual"])
     st.sidebar.caption("处理进度：%d / %d 组已补录" % (done, len(st.session_state.cases)))
 
+# 侧边栏底部：关闭工具
+st.sidebar.markdown("---")
+st.sidebar.caption("点击后浏览器将显示连接断开，属正常现象。")
+if st.sidebar.button("关闭工具", use_container_width=True):
+    import signal
+    os.kill(os.getpid(), signal.SIGTERM)
+
 # ---------------------------------------------------------------- 页面 1：开始任务
 
 if page == "开始任务":
