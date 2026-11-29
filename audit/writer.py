@@ -135,6 +135,41 @@ def _yn(v):
     return {True: "是", False: "否", None: "不适用"}[v]
 
 
+def _problem_text(case):
+    """组装「问题」列文案：金额结论; 数量/单据结论。"""
+    cal = case["calc"]
+    presence = case["presence"]
+    parts = []
+
+    # 金额结论
+    diff = cal["diff"]
+    if diff is not None:
+        adiff = abs(diff)
+        if adiff == 0:
+            parts.append("金额勾稽一致(差异 0.00)")
+        elif adiff <= config.ROUND_TOLERANCE + 1e-9:
+            parts.append("金额舍入尾差 %.2f 元，可接受" % adiff)
+        else:
+            parts.append("金额差异 %.2f 元，需核查" % adiff)
+
+    # 单据缺失
+    if not presence["receipt"]:
+        parts.append("缺少签收单（收入确认证据不足）")
+    elif not presence["waybill"]:
+        parts.append("缺少运单")
+
+    # 数量差异
+    ship = cal["ship_qty"]
+    cq = cal["contract_qty"]
+    if ship is not None and cq is not None:
+        if ship > cq:
+            parts.append("超发：装箱 %s > 合同 %s" % (ship, cq))
+        elif ship < cq:
+            parts.append("疑似分批出货：装箱 %s < 合同 %s" % (ship, cq))
+
+    return ";".join(parts)
+
+
 def _case_values(case):
     """把一个 case 组装成 {field_key: value}。"""
     presence = case["presence"]
@@ -159,7 +194,7 @@ def _case_values(case):
         vals["amend.project"] = _multi([p.get("project") for p in amend_projects], multi)
         vals["amend.qty"] = _multi([p.get("qty") for p in amend_projects], multi)
         vals["amend.unitPrice"] = _multi(
-            [_money(float(p.get("unitPrice") or 0) / div) for p in amend_projects], multi)
+            [float(p.get("unitPrice") or 0) / div for p in amend_projects], multi)
         vals["amend.total"] = _multi(
             [_money(int(p.get("qty") or 0) * float(p.get("unitPrice") or 0) / div)
              for p in amend_projects], multi)
@@ -190,7 +225,7 @@ def _case_values(case):
         period = (calc["period"] or {}).get("pl")
         vals["pl.periodSame"] = _yn(period)
         vals["pl.qty"] = packing.get("totalQty")
-    vals["pl.problem"] = calc["conclusion"] or ""
+    vals["pl.problem"] = _problem_text(case)
 
     # 运单
     vals["wl.attached"] = _yn(presence["waybill"])
