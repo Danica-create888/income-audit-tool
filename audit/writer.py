@@ -288,13 +288,20 @@ def export_ledger(template_path, cases, out_path):
             ws["%s%d" % (po_total_net, r)] = "=%s%d/%s" % (po_total_gross, r, _div(tax_rate))
 
         # 收入金额 = 装箱数量 × 不含税单价（单项目）；多项目写计算值
+        # 单价优先级：补充协议 > 订单 —— 有补充协议时必须用补充协议生效不含税单价，
+        # 禁止误用订单旧单价（AA 列）
         pl_rev = field_map.get("pl.revenue")
         pl_qty = field_map.get("pl.qty")
         if pl_rev and pl_qty:
             if multi:
                 ws["%s%d" % (pl_rev, r)] = case["calc"]["income_total"]
-            elif po_net:
-                ws["%s%d" % (pl_rev, r)] = "=%s%d*%s%d" % (pl_qty, r, po_net, r)
+            else:
+                if case["presence"]["amendment"]:
+                    price_letter = field_map.get("amend.unitPrice") or po_net
+                else:
+                    price_letter = po_net
+                if price_letter:
+                    ws["%s%d" % (pl_rev, r)] = "=%s%d*%s%d" % (pl_qty, r, price_letter, r)
 
         # 签收单缺失 → 红；运单缺失 → 黄
         if not case["presence"]["receipt"] and field_map.get("receipt.type"):

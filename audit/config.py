@@ -7,10 +7,8 @@ import os
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # 默认输入：样本凭证目录 + 底稿模板 xlsx
-DEFAULT_SAMPLE_DIR = os.path.join(ROOT, "第一条消息资料包", "样本凭证")
-DEFAULT_TEMPLATE_PATH = os.path.join(
-    ROOT, "第一条消息资料包", "底稿模板_收入凭证检查_2026年1-6月.xlsx"
-)
+DEFAULT_SAMPLE_DIR = os.path.join(ROOT, "样本凭证")
+DEFAULT_TEMPLATE_PATH = os.path.join(ROOT, "底稿模板_收入凭证检查_2026年1-6月.xlsx")
 
 # 输出与格式档案目录
 PROFILES_DIR = os.path.join(ROOT, "profiles")
