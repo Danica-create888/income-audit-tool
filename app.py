@@ -122,7 +122,10 @@ if page == "开始任务":
             st.session_state.manual_text = manual_text
             st.session_state.manual = manual
             st.session_state.cases = pipeline.build_cases(sample_dir, tmpl_path, manual)
-            st.success("扫描完成：%d 组业务" % len(st.session_state.cases))
+            n = len(st.session_state.cases)
+            m = sum(1 for c in st.session_state.cases if c["manual"])
+            st.success("扫描完成：%d 组业务（其中 %d 组有补录）" % (n, m))
+            st.info("样本目录 = %s\n底稿模板 = %s" % (sample_dir, tmpl_path))
 
     if st.session_state.cases:
         st.markdown("### 任务配置摘要")
