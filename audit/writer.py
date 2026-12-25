@@ -9,6 +9,7 @@
 """
 
 import os
+import re
 
 import openpyxl
 from openpyxl.styles import PatternFill
@@ -135,6 +136,40 @@ def _yn(v):
     return {True: "是", False: "否", None: "不适用"}[v]
 
 
+def _norm_no(s):
+    """运单号/承运号归一：去所有空格。"""
+    return re.sub(r"\s+", "", str(s or "")).strip()
+
+
+def _norm_addr(s):
+    """地址归一：去空格与国别标识，供比对。"""
+    if s is None:
+        return ""
+    s = re.sub(r"\s+", "", str(s))
+    for tok in ("China", "CHINA", "中国"):
+        s = s.replace(tok, "")
+    return s.strip()
+
+
+def _cmp_yn(a, b):
+    """两边都有值才比对（是/否）；缺一边返回 None（留空待补录）。"""
+    if not a or not b:
+        return None
+    return "是" if a == b else "否"
+
+
+def _mail_ip_consistent(mail, order_projects):
+    """邮件主题里的项目编号 vs 订单/合同项目编号 → 是/否/不适用。"""
+    subject = (mail or {}).get("subject") or ""
+    projs = re.findall(r"[A-Z]{3}\d{4}", subject or "")
+    order_pjs = {str(p.get("project")) for p in order_projects if p.get("project")}
+    if not projs:
+        return "不适用"
+    if order_pjs and all(p in order_pjs for p in projs):
+        return "是"
+    return "否"
+
+
 def _problem_text(case):
     """组装「问题」列文案：金额结论; 数量/单据结论。"""
     cal = case["calc"]
@@ -185,6 +220,18 @@ def _case_values(case):
 
     # 合同（本期样本均为「订单」形态，无独立委托生产合同）
     vals["contract.attached"] = "否"
+    # 合同编号：优先文件名「订单/合同单号」（如 XHW-PO-2026-xxxx）；
+    # 取不到再回退装箱单 SALES CONTRACT NO；仍为空留空不猜
+    contract_no = None
+    for f in case.get("files") or []:
+        if f.get("type") == "po" and f.get("docNo"):
+            contract_no = f["docNo"]
+            break
+    if not contract_no:
+        contract_no = packing.get("contractNo") if packing else None
+    vals["contract.no"] = contract_no or ""
+    # 合同对手方：冻结区「客户名称」列同行的值（只读冻结区）
+    vals["contract.counterparty"] = (case.get("frozen") or {}).get("customer") or ""
 
     # 补充协议
     has_amend = presence["amendment"]
@@ -228,15 +275,43 @@ def _case_values(case):
     vals["pl.problem"] = _problem_text(case)
 
     # 运单
+    waybill = entry.get("waybill") or {}
     vals["wl.attached"] = _yn(presence["waybill"])
     if presence["waybill"]:
         period = (calc["period"] or {}).get("waybill")
         vals["wl.periodSame"] = _yn(period)
+        # 运单号比对：运单号 vs 装箱单 shipVia（去空格）
+        wb_no = _norm_no(waybill.get("no"))
+        ship_via = _norm_no(packing.get("shipVia")) if packing else ""
+        vals["wl.noSame"] = _cmp_yn(wb_no, ship_via)
+        # 地址比对：运单收方地址 vs 装箱单 SHIP TO（无文字层则取人工补录装箱单地址）
+        wb_addr = _norm_addr(waybill.get("address"))
+        ship_to = _norm_addr((packing or {}).get("shipTo")
+                             or (entry.get("packing") or {}).get("address"))
+        vals["wl.addrSame"] = _cmp_yn(wb_addr, ship_to)
     else:
         vals["wl.problem"] = "缺少运单"
+        vals["wl.addrSame"] = "不适用"
+        vals["wl.noSame"] = "不适用"
 
-    # 邮件（截图，人工补录，导出仅存在性）
+    # 邮件（截图，人工补录，导出全字段）
+    mail = entry.get("mail") or {}
     vals["mail.attached"] = _yn(presence["email"])
+    if presence["email"]:
+        vals["mail.kind"] = mail.get("kind") or "发送邮件/回复邮件"
+        vals["mail.sendTime"] = mail.get("sendTime") or "不适用"
+        vals["mail.recipients"] = mail.get("recipients") or "不适用"
+        vals["mail.ipConsistent"] = _mail_ip_consistent(mail, order_projects)
+        vals["mail.replyTime"] = mail.get("replyTime") or "不适用"
+        vals["mail.replySender"] = mail.get("replySender") or "不适用"
+        vals["mail.confirmed"] = mail.get("confirmed") or "不适用"
+        vals["mail.note"] = mail.get("note") or "不适用"
+        vals["mail.logistics"] = mail.get("logistics") or "不适用"
+    else:
+        for fk in ("mail.kind", "mail.sendTime", "mail.recipients",
+                   "mail.ipConsistent", "mail.replyTime", "mail.replySender",
+                   "mail.confirmed", "mail.note", "mail.logistics"):
+            vals[fk] = "不适用"
 
     # 其它单据存在性
     vals["royalty.attached"] = "不适用"

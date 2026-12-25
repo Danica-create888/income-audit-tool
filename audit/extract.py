@@ -7,6 +7,7 @@
 装箱单锚点（需求 5.5）：
   - SALES CONTRACT NO. / CTM ORDER NO. / P/L NO. / DATE / TOTAL QUANTITY
   - SHIP VIA（运单号，去空格）
+  - 左上角 SHIP TO 地址块（收货地址，多行合并为一段）
   - 明细表逐项：项目号 → 数量（明细行结构：序号 → 项目号 / Material →
     Mat.No → Lot ID → 数量 PC）
 """
@@ -76,12 +77,14 @@ def parse_packing(text):
         "date": None,         # DATE（YYYY-MM-DD）
         "totalQty": None,     # TOTAL QUANTITY
         "shipVia": None,      # SHIP VIA（去空格）
+        "shipTo": None,       # SHIP TO 收货地址（多行合并一段）
         "items": [],          # [{project, qty}]
     }
 
     out["contractNo"] = _line_value("SALES CONTRACT NO.", text)
     out["orderNo"] = _line_value("CTM ORDER NO.", text)
     out["plNo"] = _line_value("P/L NO.", text)
+    out["shipTo"] = _ship_to(text)
 
     m = re.search(r"\bDATE\b\s*\n?\s*(\d{4}-\d{2}-\d{2})", text)
     out["date"] = m.group(1) if m else None
@@ -96,6 +99,16 @@ def parse_packing(text):
 
     out["items"] = _parse_items(text)
     return out
+
+
+def _ship_to(text):
+    """提取左上角 SHIP TO 收货地址块，多行合并为一段（去掉国家标识行）。"""
+    m = re.search(r"SHIP TO\s*:?\s*\n(.*?)\n(?:DELIVERY|SHIP VIA|ATTN)", text, re.I | re.S)
+    if not m:
+        return None
+    lines = [ln.strip() for ln in m.group(1).splitlines() if ln.strip()]
+    lines = [ln for ln in lines if ln.lower() not in ("china", "中国")]
+    return " ".join(lines).strip() or None
 
 
 def _parse_items(text):

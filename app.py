@@ -42,6 +42,28 @@ def _ensure_scanned():
         st.stop()
 
 
+def _manual_path():
+    return os.path.join(config.ROOT, "补录_阶段二.json")
+
+
+def _save_manual():
+    """把 session 中的补录字典写回补录 JSON。"""
+    path = _manual_path()
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(st.session_state.get("manual") or {}, f,
+                      ensure_ascii=False, indent=2)
+        return True, path
+    except Exception as e:  # noqa: BLE001
+        return False, str(e)
+
+
+def _opt_index(value):
+    """是/否下拉框安全索引。"""
+    opts = ["", "是", "否"]
+    return opts.index(value) if value in opts else 0
+
+
 # ---------------------------------------------------------------- 顶部常驻
 
 if "cases" not in st.session_state:
@@ -165,6 +187,8 @@ elif page == "单据详情":
                                ("日期", "date"), ("总数量", "totalQty"),
                                ("运单号", "shipVia")):
                 st.markdown("🤖 %s：**%s**" % (label, pl.get(key)))
+            if pl.get("shipTo"):
+                st.markdown("🤖 SHIP TO 收货地址：**%s**" % pl["shipTo"])
             if pl.get("items"):
                 st.markdown("🤖 明细行（项目号→数量）：")
                 for it in pl["items"]:
@@ -191,6 +215,100 @@ elif page == "单据详情":
         if cal["conclusion"]:
             st.markdown("**勾稽结论**：%s（%s）" % (
                 cal["conclusion"], calc.LEVEL_LABEL[cal["level"]]))
+
+        # ---------- 补录表单（运单 / 装箱单地址 / 邮件） ----------
+        st.markdown("---")
+        st.subheader("✍️ 补录（对照左侧原件填写，保存后写回补录 JSON）")
+        manual = st.session_state.get("manual") or {}
+        entry = manual.get(order_no)
+        if entry is None:
+            entry = {}
+            manual[order_no] = entry
+            st.session_state.manual = manual
+
+        # 运单字段卡
+        if case["presence"]["waybill"]:
+            waybill = entry.setdefault("waybill", {})
+            st.markdown("**运单字段卡**（Word 内嵌截图，对照左侧填写）")
+            wb_no = st.text_input("运单号", value=waybill.get("no", ""),
+                                  key="wb_no_%s" % order_no)
+            wb_addr = st.text_area("运单收方地址", value=waybill.get("address", ""),
+                                   key="wb_addr_%s" % order_no, height=68)
+            wb_sign = st.text_input("签收时间", value=waybill.get("signDate", ""),
+                                    key="wb_sign_%s" % order_no)
+            waybill_edit = (wb_no, wb_addr, wb_sign)
+        else:
+            st.caption("本单无运单（无 WL 发货单文件）。")
+            waybill_edit = None
+
+        # 装箱单地址（仅装箱单无文字层时人工补录）
+        if not (pl and pl.get("shipTo")):
+            pck = entry.setdefault("packing", {})
+            pck_addr = st.text_area("装箱单左上 SHIP TO 地址（人工补录）",
+                                    value=pck.get("address", ""),
+                                    key="pck_addr_%s" % order_no, height=68)
+            packing_edit = pck_addr
+        else:
+            packing_edit = None
+
+        # 邮件字段卡
+        if case["presence"]["email"]:
+            mail = entry.setdefault("mail", {})
+            st.markdown("**邮件字段卡**（截图，对照左侧填写）")
+            mail_kind = st.text_input("发送邮件/回复邮件",
+                                      value=mail.get("kind", "发送邮件/回复邮件"),
+                                      key="mail_kind_%s" % order_no)
+            mail_send = st.text_input("发送邮件时间", value=mail.get("sendTime", ""),
+                                      key="mail_send_%s" % order_no)
+            mail_rcpt = st.text_input("收件人", value=mail.get("recipients", ""),
+                                      key="mail_rcpt_%s" % order_no)
+            mail_subj = st.text_area("主题原文", value=mail.get("subject", ""),
+                                     key="mail_subj_%s" % order_no, height=68)
+            mail_reply_t = st.text_input("回复邮件时间", value=mail.get("replyTime", ""),
+                                         key="mail_reply_t_%s" % order_no)
+            mail_reply_s = st.text_input("回复邮件发件人", value=mail.get("replySender", ""),
+                                         key="mail_reply_s_%s" % order_no)
+            mail_conf = st.selectbox("回复内容是否确认已收到",
+                                     ["", "是", "否"],
+                                     index=_opt_index(mail.get("confirmed")),
+                                     key="mail_conf_%s" % order_no)
+            mail_note = st.text_input("备注", value=mail.get("note", ""),
+                                      key="mail_note_%s" % order_no)
+            mail_logi = st.selectbox("是否附物流通知", ["", "是", "否"],
+                                     index=_opt_index(mail.get("logistics")),
+                                     key="mail_logi_%s" % order_no)
+            mail_edit = (mail_kind, mail_send, mail_rcpt, mail_subj, mail_reply_t,
+                         mail_reply_s, mail_conf, mail_note, mail_logi)
+        else:
+            st.caption("本单无邮件。")
+            mail_edit = None
+
+        if st.button("保存本单补录", type="primary"):
+            # 运单
+            if waybill_edit is not None:
+                wb = entry.setdefault("waybill", {})
+                wb["no"] = waybill_edit[0].strip()
+                wb["address"] = waybill_edit[1].strip()
+                wb["signDate"] = waybill_edit[2].strip()
+            # 装箱单地址
+            if packing_edit is not None:
+                entry.setdefault("packing", {})["address"] = packing_edit.strip()
+            # 邮件
+            if mail_edit is not None:
+                ml = entry.setdefault("mail", {})
+                (ml["kind"], ml["sendTime"], ml["recipients"], ml["subject"],
+                 ml["replyTime"], ml["replySender"], ml["confirmed"],
+                 ml["note"], ml["logistics"]) = mail_edit
+            st.session_state.manual[order_no] = entry
+            ok, info = _save_manual()
+            if ok:
+                # 重新计算（签收时间可能影响同期判定）
+                st.session_state.cases = pipeline.build_cases(
+                    st.session_state.sample_dir, st.session_state.template_path,
+                    st.session_state.manual)
+                st.success("已保存到 %s" % info)
+            else:
+                st.error("保存失败：%s" % info)
 
 # ---------------------------------------------------------------- 页面 4：勾稽结果
 
