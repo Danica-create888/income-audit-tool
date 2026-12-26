@@ -8,6 +8,7 @@
 import json
 import os
 
+import pandas as pd
 import streamlit as st
 
 from audit import config, scanner, template, pipeline, calc, profiles, writer, extract
@@ -24,9 +25,17 @@ def _load_manual_from_text(txt):
         return None
 
 
+# 单价来源徽章
+SOURCE_LABEL = {"人工": "✍️ 人工", "自动": "🤖 自动", "待补录": "✍️ 待补录"}
+
+
+def _source_badge(case):
+    return SOURCE_LABEL.get(case.get("manual_source"), "✍️ 待补录")
+
+
 def _status_of(case):
     """业务总览状态徽章。"""
-    if not case["manual"]:
+    if case.get("manual_source") == "待补录":
         return "✍️ 待补录"
     lvl = case["calc"]["level"]
     if lvl == "red":
@@ -34,6 +43,64 @@ def _status_of(case):
     if lvl == "yellow":
         return "⚠️ 黄色"
     return "✅ 勾稽一致"
+
+
+def _merged_entry(case):
+    """合并后的生效补录（人工 > 自动），用于表单预填与展示。"""
+    return case.get("entry") or {}
+
+
+def _projects_to_df(projects):
+    """项目列表 → DataFrame（用于 data_editor 预填）。"""
+    rows = []
+    for p in projects or []:
+        rows.append({
+            "项目号": p.get("project") or "",
+            "订单数量": p.get("qty"),
+            "含税单价": p.get("unitPrice"),
+            "口径": p.get("basis") or "含税",
+        })
+    if not rows:
+        rows.append({"项目号": "", "订单数量": None, "含税单价": None, "口径": "含税"})
+    return pd.DataFrame(rows)
+
+
+def _df_to_projects(df):
+    """data_editor 的 DataFrame → 项目列表（跳过空项目号行）。"""
+    projects = []
+    for _, r in df.iterrows():
+        proj = r.get("项目号")
+        if proj is None:
+            continue
+        proj = str(proj).strip()
+        if not proj or proj.lower() == "nan":
+            continue
+        p = {"project": proj, "basis": str(r.get("口径") or "含税").strip()}
+        qty = r.get("订单数量")
+        price = r.get("含税单价")
+        if qty is not None and pd.notna(qty):
+            p["qty"] = int(float(qty))
+        if price is not None and pd.notna(price):
+            p["unitPrice"] = float(price)
+        projects.append(p)
+    return projects
+
+
+def _project_editor(df, key, qty_label="订单数量"):
+    """渲染一个可增删行的项目编辑器。"""
+    return st.data_editor(
+        df,
+        num_rows="dynamic",
+        key=key,
+        column_config={
+            "项目号": st.column_config.TextColumn("项目号", width="small"),
+            qty_label: st.column_config.NumberColumn(qty_label, min_value=0, step=1, format="%d"),
+            "含税单价": st.column_config.NumberColumn("含税单价", min_value=0.0, format="%.2f"),
+            "口径": st.column_config.SelectboxColumn("口径", options=["含税", "不含税"]),
+        },
+        use_container_width=True,
+        hide_index=True,
+    )
 
 
 def _ensure_scanned():
@@ -81,7 +148,7 @@ page = st.sidebar.radio(
 st.sidebar.markdown("---")
 st.sidebar.caption("样本目录：%s" % st.session_state.sample_dir)
 if st.session_state.cases:
-    done = sum(1 for c in st.session_state.cases if c["manual"])
+    done = sum(1 for c in st.session_state.cases if c.get("manual_source") != "待补录")
     st.sidebar.caption("处理进度：%d / %d 组已补录" % (done, len(st.session_state.cases)))
 
 # 侧边栏底部：关闭工具
@@ -100,17 +167,16 @@ if page == "开始任务":
     sample_dir = st.text_input("样本目录", value=st.session_state.sample_dir)
     tmpl_path = st.text_input("底稿模板 xlsx", value=st.session_state.template_path)
 
-    st.subheader("人工补录（订单/补充协议单价，JSON 格式）")
-    default_manual = ""
     mp = os.path.join(config.ROOT, "补录_阶段二.json")
-    if os.path.isfile(mp) and not st.session_state.manual_text:
-        with open(mp, encoding="utf-8") as f:
-            default_manual = f.read()
-    manual_text = st.text_area(
-        "补录 JSON（无文字层扫描件的单价/数量人工录入）",
-        value=st.session_state.manual_text or default_manual,
-        height=240,
-    )
+    with st.expander("高级：手动编辑补录 JSON（一般无需使用）", expanded=False):
+        if not st.session_state.manual_text and os.path.isfile(mp):
+            with open(mp, encoding="utf-8") as f:
+                st.session_state.manual_text = f.read()
+        manual_text = st.text_area(
+            "补录 JSON（无文字层扫描件的单价/数量人工录入）",
+            key="manual_text",
+            height=240,
+        )
 
     if st.button("开始扫描", type="primary"):
         manual = _load_manual_from_text(manual_text)
@@ -119,12 +185,13 @@ if page == "开始任务":
         else:
             st.session_state.sample_dir = sample_dir
             st.session_state.template_path = tmpl_path
-            st.session_state.manual_text = manual_text
             st.session_state.manual = manual
             st.session_state.cases = pipeline.build_cases(sample_dir, tmpl_path, manual)
             n = len(st.session_state.cases)
-            m = sum(1 for c in st.session_state.cases if c["manual"])
-            st.success("扫描完成：%d 组业务（其中 %d 组有补录）" % (n, m))
+            n_auto = sum(1 for c in st.session_state.cases if c.get("manual_source") == "自动")
+            n_manual = sum(1 for c in st.session_state.cases if c.get("manual_source") == "人工")
+            st.success("扫描完成：%d 组业务（其中电子版自动识别 %d 组、人工补录 %d 组）"
+                       % (n, n_auto, n_manual))
             st.info("样本目录 = %s\n底稿模板 = %s" % (sample_dir, tmpl_path))
 
     if st.session_state.cases:
@@ -157,6 +224,7 @@ elif page == "业务总览":
             "订单号": c["orderNo"],
             "客户": (rec.get("customer") or "").replace("有限公司", ""),
             "单据": detail,
+            "单价来源": _source_badge(c),
             "状态": stt,
         })
     st.dataframe(rows, use_container_width=True, hide_index=True)
@@ -170,12 +238,23 @@ elif page == "单据详情":
     cases = st.session_state.cases
     order_no = st.selectbox("选择订单", [c["orderNo"] for c in cases])
     case = next(c for c in cases if c["orderNo"] == order_no)
+    merged = _merged_entry(case)
+    pl = case["packing"]
 
     colL, colR = st.columns([1, 1])
     with colL:
         st.subheader("原件预览")
-        fname = st.selectbox("选择文件", [f["file"] for f in case["files"]])
+        filenames = [f["file"] for f in case["files"]]
+        default_idx = 0
+        if case.get("manual_source") in ("待补录", "自动"):
+            for i, f in enumerate(case["files"]):
+                if f["type"] in ("po", "amendment"):
+                    default_idx = i
+                    break
+        fname = st.selectbox("选择文件", filenames, index=default_idx)
         f = next(x for x in case["files"] if x["file"] == fname)
+        if case.get("manual_source") == "待补录" and f["type"] in ("po", "amendment"):
+            st.caption("该订单/补充协议为扫描件（无文字层），请对照填写右侧单价。")
         png = extract.render_preview(f["path"])
         if png:
             st.image(png[0], caption=f["file"], use_container_width=True)
@@ -184,7 +263,6 @@ elif page == "单据详情":
 
     with colR:
         st.subheader("字段卡（来源徽章：🤖自动 / 📁档案 / ✍️人工）")
-        pl = case["packing"]
         if pl:
             for label, key in (("订单编号", "orderNo"), ("P/L 号", "plNo"),
                                ("日期", "date"), ("总数量", "totalQty"),
@@ -199,27 +277,25 @@ elif page == "单据详情":
         else:
             st.info("📁 装箱单无文字层，可进入「格式档案」学习模式登记锚点。")
 
-        if case["manual"]:
-            entry = case["manual"]
-            projs = (entry.get("order") or {}).get("projects") or []
-            st.markdown("✍️ 订单单价（人工补录）：")
-            for p in projs:
-                st.markdown("- %s：%s 单价 %s（%s）" % (
+        # 单价来源 + 生效单价
+        st.markdown("**单价来源**：%s" % _source_badge(case))
+        order_projs = (merged.get("order") or {}).get("projects") or []
+        amend = merged.get("amendment")
+        eff_projs = (amend.get("projects") or order_projs) if amend else order_projs
+        if eff_projs:
+            st.markdown("生效单价（%s）：" % ("补充协议" if amend else "订单"))
+            for p in eff_projs:
+                st.markdown("- %s：%s 单价 %s（数量 %s）" % (
                     p.get("project"), p.get("basis"), p.get("unitPrice"), p.get("qty")))
-            if entry.get("amendment"):
-                st.markdown("✍️ 补充协议（%s）：" % entry["amendment"].get("style"))
-                for p in entry["amendment"]["projects"]:
-                    st.markdown("- %s：%s 单价 %s" % (
-                        p.get("project"), p.get("basis"), p.get("unitPrice")))
         else:
-            st.warning("✍️ 本单尚无补录单价，请在「开始任务」补录 JSON 中登记。")
+            st.warning("✍️ 本单尚无生效单价，请在下方表单补录。")
 
         cal = case["calc"]
         if cal["conclusion"]:
             st.markdown("**勾稽结论**：%s（%s）" % (
                 cal["conclusion"], calc.LEVEL_LABEL[cal["level"]]))
 
-        # ---------- 补录表单（运单 / 装箱单地址 / 邮件） ----------
+        # ---------- 补录表单 ----------
         st.markdown("---")
         st.subheader("✍️ 补录（对照左侧原件填写，保存后写回补录 JSON）")
         manual = st.session_state.get("manual") or {}
@@ -228,6 +304,32 @@ elif page == "单据详情":
             entry = {}
             manual[order_no] = entry
             st.session_state.manual = manual
+
+        # 订单与补充协议单价
+        st.markdown("### 订单与补充协议单价")
+        tax_rate = st.number_input(
+            "税率（如 0.13 表示 13%）", min_value=0.0, max_value=1.0,
+            value=float(merged.get("taxRate", config.DEFAULT_TAX_RATE)),
+            step=0.01, format="%.2f", key="tax_rate_%s" % order_no)
+
+        st.markdown("**订单项目**（项目号 / 订单数量 / 含税单价 / 口径，可增删行）")
+        order_projects_pre = (merged.get("order") or {}).get("projects") or []
+        order_df = _project_editor(_projects_to_df(order_projects_pre),
+                                   key="order_editor_%s" % order_no)
+
+        amend_projects_edit = None
+        has_amend_price = False
+        if case["presence"]["amendment"]:
+            has_amend_price = st.checkbox(
+                "补充协议调整了单价（需填生效价）",
+                value=bool(merged.get("amendment")),
+                key="amend_toggle_%s" % order_no)
+            if has_amend_price:
+                st.markdown("**补充协议生效单价**")
+                amend_pre = (merged.get("amendment") or {}).get("projects") or []
+                amend_df = _project_editor(_projects_to_df(amend_pre),
+                                           key="amend_editor_%s" % order_no)
+                amend_projects_edit = _df_to_projects(amend_df)
 
         # 运单字段卡
         if case["presence"]["waybill"]:
@@ -287,6 +389,21 @@ elif page == "单据详情":
             mail_edit = None
 
         if st.button("保存本单补录", type="primary"):
+            # 单价区
+            entry["taxRate"] = float(tax_rate)
+            entry["order"] = {"projects": _df_to_projects(order_df)}
+            if case["presence"]["amendment"]:
+                if has_amend_price:
+                    entry["amendment"] = {
+                        "style": (merged.get("amendment") or {}).get("style", "text"),
+                        "no": (merged.get("amendment") or {}).get("no"),
+                        "projects": amend_projects_edit or [],
+                    }
+                else:
+                    entry["amendment"] = None
+            else:
+                entry.pop("amendment", None)
+
             # 运单
             if waybill_edit is not None:
                 wb = entry.setdefault("waybill", {})
@@ -302,7 +419,13 @@ elif page == "单据详情":
                 (ml["kind"], ml["sendTime"], ml["recipients"], ml["subject"],
                  ml["replyTime"], ml["replySender"], ml["confirmed"],
                  ml["note"], ml["logistics"]) = mail_edit
+
+            # 去除与自动一致的单价字段，避免自动值误存为人工
+            entry = pipeline.strip_auto_price(entry, case.get("auto"))
             st.session_state.manual[order_no] = entry
+            # 同步开始任务页的补录文本框
+            st.session_state.manual_text = json.dumps(
+                st.session_state.manual, ensure_ascii=False, indent=2)
             ok, info = _save_manual()
             if ok:
                 # 重新计算（签收时间可能影响同期判定）
@@ -323,13 +446,14 @@ elif page == "勾稽结果":
     for c in cases:
         cal = c["calc"]
         rec = c["frozen"] or {}
-        if not c["manual"]:
-            rows.append({"订单号": c["orderNo"], "状态": "待补录"})
+        if c.get("manual_source") == "待补录":
+            rows.append({"订单号": c["orderNo"], "单价来源": "✍️ 待补录", "状态": "待补录"})
             continue
         src = "补充协议(%s)" % cal["amend_style"] if cal["has_amend"] else "订单"
         unit = "；".join("%s" % p.get("unitPrice") for p in cal["eff_projects"])
         rows.append({
             "订单号": c["orderNo"],
+            "单价来源": _source_badge(c),
             "装箱数量": cal["ship_qty"],
             "生效单价(%s)" % src: unit,
             "税率": "%g" % cal["tax_rate"],

@@ -210,7 +210,7 @@ def _case_values(case):
     presence = case["presence"]
     calc = case["calc"]
     packing = case["packing"]
-    entry = case["manual"] or {}
+    entry = case.get("entry") or {}
     tax_rate = calc["tax_rate"]
     div = 1 + tax_rate
     eff = calc["eff_projects"]

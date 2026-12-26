@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
-"""PDF 文字层读取与装箱单（Packing List）锚点解析。
+"""PDF 文字层读取与锚点解析。
 
-装箱单有文字层、可自动提取；其余单据（合同/补充协议/签收单等）为扫描件、
-无文字层，交由界面人工补录，本模块只负责装箱单。
+- 装箱单（Packing List）有文字层、自动提取数量/地址/运单号。
+- 订单/补充协议若为电子版（有文字层）自动提取单价；扫描件（无文字层）交由界面补录。
 
 装箱单锚点（需求 5.5）：
   - SALES CONTRACT NO. / CTM ORDER NO. / P/L NO. / DATE / TOTAL QUANTITY
@@ -16,6 +16,16 @@ import re
 import zipfile
 
 import pymupdf
+
+from . import config
+
+# 订单/补充协议明细行：项目号 [数量] 单价。保守起见，只认「项目号 + 单价」
+# 相邻出现的行；数量可有可无，单价必须有（含逗号千分位）。
+_ORDER_ROW_RE = re.compile(
+    r"\b(?P<proj>[A-Z]{3}\d{4})\b"
+    r"(?:\s+(?P<qty>\d[\d,]{0,6}))?"
+    r"\s+(?P<price>\d[\d,]{0,8}\.\d{1,2})"
+)
 
 
 def read_pdf(path):
@@ -138,3 +148,76 @@ def _parse_items(text):
         if qty:
             totals[project] += qty
     return [{"project": p, "qty": totals[p]} for p in order]
+
+
+# ---------------------------------------------------------------- 订单/补充协议单价
+
+def _num(text):
+    """数字文本 → float，去掉千分位逗号。"""
+    if text is None:
+        return None
+    try:
+        return float(str(text).replace(",", "").strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _detect_tax_rate(text):
+    """税率识别：13% / 0.13 → 0.13；否则默认 13%。"""
+    if re.search(r"13\s*%", text, re.I):
+        return 0.13
+    if re.search(r"\b0\.13\b", text):
+        return 0.13
+    return config.DEFAULT_TAX_RATE
+
+
+def _detect_untaxed(text):
+    """口径识别：不含税/未税/未含税/excl → 不含税；否则默认含税。"""
+    return bool(re.search(r"不含税|未含税|未税|excl", text, re.I))
+
+
+def parse_order_doc(text):
+    """从有文字层的订单/补充协议 PDF 文本中提取「项目号 → 数量、含税单价、税率、口径」。
+
+    保守原则：只有明确抽到「项目号 + 单价」才返回；抽不到返回 None，交由界面人工补录，
+    绝不猜价、填错价。
+
+    返回：
+        {"taxRate": 0.13, "projects": [{"project", "qty", "unitPrice", "basis"}]}
+        或 None。
+    """
+    if not text:
+        return None
+
+    tax_rate = _detect_tax_rate(text)
+    basis = "不含税" if _detect_untaxed(text) else "含税"
+
+    projects = []
+    seen = set()
+    for ln in text.splitlines():
+        ln = ln.strip()
+        if not ln:
+            continue
+        for m in _ORDER_ROW_RE.finditer(ln):
+            project = m.group("proj")
+            price = _num(m.group("price"))
+            if project in seen or price is None:
+                continue
+            qty_raw = m.group("qty")
+            qty = None
+            if qty_raw is not None:
+                q = _num(qty_raw)
+                if q is not None and float(q).is_integer():
+                    qty = int(q)
+            seen.add(project)
+            projects.append({
+                "project": project,
+                "qty": qty,
+                "unitPrice": price,
+                "basis": basis,
+            })
+
+    # 只有拿到「项目号 + 单价」才返回结果
+    if not projects:
+        return None
+    return {"taxRate": tax_rate, "projects": projects}
