@@ -133,11 +133,17 @@ def _opt_index(value):
 
 # ---------------------------------------------------------------- 顶部常驻
 
+# 每个 key 独立初始化：旧会话可能已有 cases 但缺新增的 manual_text / manual
 if "cases" not in st.session_state:
     st.session_state.cases = None
+if "sample_dir" not in st.session_state:
     st.session_state.sample_dir = config.DEFAULT_SAMPLE_DIR
+if "template_path" not in st.session_state:
     st.session_state.template_path = config.DEFAULT_TEMPLATE_PATH
+if "manual_text" not in st.session_state:
     st.session_state.manual_text = ""
+if "manual" not in st.session_state:
+    st.session_state.manual = {}
 
 st.sidebar.title("核账 · 勾稽助手")
 page = st.sidebar.radio(
