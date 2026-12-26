@@ -5,7 +5,7 @@
 供命令行报告、底稿导出与 streamlit 界面共用。
 """
 
-from . import config, scanner, extract, template, calc
+from . import config, scanner, extract, template, calc, profiles
 
 
 def _num(v):
@@ -214,16 +214,18 @@ def build_cases(sample_dir, template_path, manual=None):
         files = g["files"]
         rec = records.get(order_no)
 
-        # 装箱单提取
+        # 装箱单提取：内置规则优先，抽不全时回退已注册格式档案
         packing = None
+        packing_source = ("builtin", None)
         for f in files:
             if f["type"] == "packing":
                 try:
                     text, has_text = extract.read_pdf(f["path"])
                     if has_text:
-                        packing = extract.parse_packing(text)
+                        packing, packing_source = extract.parse_packing_auto(text)
                 except Exception:
                     packing = None
+                    packing_source = ("builtin", None)
 
         # 单据存在性
         types = {f["type"] for f in files}
@@ -249,6 +251,7 @@ def build_cases(sample_dir, template_path, manual=None):
             "orderNo": order_no,
             "files": files,
             "packing": packing,
+            "packing_source": packing_source,
             "presence": presence,
             "frozen": rec,
             "manual": manual_entry,     # 原始人工补录（不含自动）
@@ -258,6 +261,18 @@ def build_cases(sample_dir, template_path, manual=None):
             "calc": None,
         }
         _calc(case)
+
+        # 档案提取防错：仅当确实由档案解析且已算出金额差异时记录
+        case["profile_expired"] = False
+        if packing_source[0] == "profile":
+            prov = packing_source[1]
+            diff = case["calc"].get("diff")
+            if diff is not None:
+                expired, _bad = profiles.record_result(
+                    prov["company"], prov["docType"],
+                    abs(diff) <= config.ROUND_TOLERANCE,
+                )
+                case["profile_expired"] = expired
         cases.append(case)
     return cases
 

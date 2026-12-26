@@ -1,0 +1,20 @@
+{
+  "company": "星海微",
+  "docType": "packing",
+  "registeredAt": "2026-12-26 20:07:04",
+  "anchors": {
+    "orderNo": {
+      "anchor": "ORDER REF:",
+      "method": "same_line"
+    },
+    "date": {
+      "anchor": "ISSUE DATE:",
+      "method": "same_line"
+    },
+    "totalQty": {
+      "anchor": "TOTAL QTY:",
+      "method": "same_line"
+    }
+  },
+  "history": []
+}

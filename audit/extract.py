@@ -111,6 +111,70 @@ def parse_packing(text):
     return out
 
 
+def _norm_qty(v):
+    """把 '80 PC' / '1,234' / 80 归一化为整数；抽不到返回 None。"""
+    if v is None:
+        return None
+    m = re.search(r"\d[\d,]*", str(v))
+    if not m:
+        return None
+    try:
+        return int(m.group(0).replace(",", ""))
+    except ValueError:
+        return None
+
+
+def _parse_items_profile(text):
+    """档案版式明细行：序号 + 项目号 + 数量PC（如 '1  XRQ4497  80 PC'）。"""
+    order, totals = [], {}
+    for ln in text.splitlines():
+        m = re.match(r"^\s*\d+\s+([A-Z]{3}\d{4})\s+([\d,]+)\s*PC\b", ln, re.I)
+        if not m:
+            continue
+        project, qty = m.group(1), int(m.group(2).replace(",", ""))
+        if project not in totals:
+            totals[project] = 0
+            order.append(project)
+        totals[project] += qty
+    return [{"project": p, "qty": totals[p]} for p in order]
+
+
+def parse_packing_auto(text):
+    """装箱单解析：内置规则优先，抽不全时回退已注册格式档案。
+
+    返回 (packing_dict, source)：
+      - source = ("builtin", None)：内置规则命中（标准格式照旧）；
+      - source = ("profile", {"company", "docType"})：档案命中（新版式）。
+    packing_dict 结构与 parse_packing 完全一致。
+    """
+    out = parse_packing(text)
+    required = ("orderNo", "date", "totalQty")
+    if all(out.get(k) for k in required):
+        return out, ("builtin", None)
+
+    from . import profiles
+    best, best_score = None, -1
+    for prof in profiles.list_profiles():
+        if prof.get("docType") != "packing":
+            continue
+        got = profiles.extract_with_profile(text, prof)
+        score = sum(1 for k in required if got.get(k))
+        if score > best_score:
+            best_score, best = score, (prof, got)
+    if best and best_score > 0:
+        prof, got = best
+        # 只用档案补齐内置没抽到的字段，不覆盖内置已成功的结果
+        for key in ("orderNo", "date", "totalQty", "plNo", "contractNo"):
+            if not out.get(key) and got.get(key):
+                val = _norm_qty(got[key]) if key == "totalQty" else got[key]
+                out[key] = val
+        if not out.get("items"):
+            out["items"] = _parse_items_profile(text)
+        return out, ("profile", {"company": prof.get("company"),
+                                 "docType": prof.get("docType")})
+    return out, ("builtin", None)
+
+
 def _ship_to(text):
     """提取左上角 SHIP TO 收货地址块，多行合并为一段（去掉国家标识行）。"""
     m = re.search(r"SHIP TO\s*:?\s*\n(.*?)\n(?:DELIVERY|SHIP VIA|ATTN)", text, re.I | re.S)

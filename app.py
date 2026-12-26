@@ -270,14 +270,26 @@ elif page == "单据详情":
     with colR:
         st.subheader("字段卡（来源徽章：🤖自动 / 📁档案 / ✍️人工）")
         if pl:
+            psrc = case.get("packing_source") or ("builtin", None)
+            if psrc[0] == "profile":
+                prov = psrc[1] or {}
+                badge = "📁 档案（%s_%s）" % (prov.get("company"), prov.get("docType"))
+            else:
+                badge = "🤖 内置规则"
+            st.caption("装箱单解析来源：%s" % badge)
+            if case.get("profile_expired"):
+                st.warning("⚠️ 该档案最近连续 3 笔差异超容差，可能已过期，请重新登记锚点。")
             for label, key in (("订单编号", "orderNo"), ("P/L 号", "plNo"),
                                ("日期", "date"), ("总数量", "totalQty"),
                                ("运单号", "shipVia")):
-                st.markdown("🤖 %s：**%s**" % (label, pl.get(key)))
+                st.markdown("%s %s：**%s**" % ("📁" if psrc[0] == "profile" else "🤖",
+                                              label, pl.get(key)))
             if pl.get("shipTo"):
-                st.markdown("🤖 SHIP TO 收货地址：**%s**" % pl["shipTo"])
+                st.markdown("%s SHIP TO 收货地址：**%s**" % (
+                    "📁" if psrc[0] == "profile" else "🤖", pl["shipTo"]))
             if pl.get("items"):
-                st.markdown("🤖 明细行（项目号→数量）：")
+                st.markdown("%s 明细行（项目号→数量）：" % (
+                    "📁" if psrc[0] == "profile" else "🤖"))
                 for it in pl["items"]:
                     st.markdown("- %s → %s 件" % (it["project"], it["qty"]))
         else:
@@ -517,8 +529,15 @@ elif page == "格式档案":
     if profs:
         st.subheader("已注册档案")
         for p in profs:
-            st.write("- **%s_%s**（登记于 %s）　[查看/删除]" % (
-                p.get("company"), p.get("docType"), p.get("registeredAt")))
+            c1, c2 = st.columns([3, 1])
+            with c1:
+                st.write("- **%s_%s**（登记于 %s）" % (
+                    p.get("company"), p.get("docType"), p.get("registeredAt")))
+            with c2:
+                if st.button("删除", key="del_%s_%s" % (p.get("company"), p.get("docType"))):
+                    profiles.delete_profile(p.get("company"), p.get("docType"))
+                    st.success("已删除 %s_%s" % (p.get("company"), p.get("docType")))
+                    st.rerun()
     else:
         st.info("暂无档案。对内置规则无法提取的单据，可在下方进入学习模式登记。")
 
